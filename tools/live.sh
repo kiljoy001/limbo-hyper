@@ -31,10 +31,13 @@ trap 'rm -rf "$work"' EXIT
 emu() { "$root/emu" -c1 -r "$root" /dis/sh.dis -c "$1" </dev/null; }
 
 echo "== fetch"
-"$node" "$repo/tools/node/fetchdrive.js" "$key" "$work" "$secs" | sed 's/^/   /'
+"$node" "$repo/tools/node/fetchdrive.js" "$key" "$work" "$secs" >"$work/fetch.log" 2>&1
+sed 's/^/   /' "$work/fetch.log"
 echo "== cores"
-"$node" "$repo/tools/node/dumpfeed.js" "$work/store" "$key" "$work/meta" | sed 's/^/   /'
-"$node" "$repo/tools/node/dumpruns.js" "$work/store" "$key" "$work/runs" | sed 's/^/   /'
+"$node" "$repo/tools/node/dumpfeed.js" "$work/store" "$key" "$work/meta" >"$work/meta.log" 2>&1
+sed 's/^/   /' "$work/meta.log"
+"$node" "$repo/tools/node/dumpruns.js" "$work/store" "$key" "$work/runs" >"$work/runs.log" 2>&1
+sed 's/^/   /' "$work/runs.log"
 
 mkdir -p "$root/tmp"
 chmod 777 "$root/tmp" 2>/dev/null || true
