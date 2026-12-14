@@ -145,6 +145,21 @@ partial replicas (`first`/`base`), so the signed metadata still
 verifies and every file the runs cover reads back exactly.  A fresh
 peer sees the same holes, which is what partial replicas are for.
 
+## The bridge: hyper as a 9P file server
+
+`tools/node/hyper9p.js` serves `hyper://` links as a 9P2000 tree, so a
+Plan 9, 9front or Inferno machine can mount the hyper world:
+
+```
+srv -nqm tcp!10.0.2.2!5699 hyper /n/hyper
+cat /n/hyper/site/@tabertron/index.html
+```
+
+Tested inside the 9front guest halatha boots: the mount, directory
+listings, `ctl` (attaching a link at run time) and a post read back
+with the same SHA-1 as hyperdrive's own copy.  See
+[docs/BRIDGE.md](docs/BRIDGE.md).
+
 ## What this is not
 
 No swarm: there is no Noise handshake, protomux, UDX, DHT or
