@@ -124,6 +124,27 @@ truncation) is re-hashed and verified here.  The bee is 300 keys with
 deletions across 319 blocks; the drive is 26 paths, four directories,
 files from 0 bytes to 200 KB, a symlink, and every byte is compared.
 
+## A live drive
+
+`tools/live.sh <key>` fetches a drive from the swarm with the Node
+stack and tests it here.  On
+`hyper://5f8f2d5ccde0eaced5020a53118997d838edf3927eb6e6d29b3eb5039343b462/`
+(a site: 78 files, 40 MB):
+
+```
+meta core   81 blocks, 19192 bytes, manifest head verified
+bee         78 paths, exactly hyperdrive's listing
+blob core   817 blocks, 40727412 bytes; blocks 0-10 and 157-167 gone
+runs        11-156 (1.5 MB) and 168-816 (39.0 MB)
+reads       78 files, 40543514 bytes identical to hyperdrive
+```
+
+The blob core's own signed tree cannot be rebuilt for this drive: 22
+of its blocks are no longer on the network.  The port reads it as two
+partial replicas (`first`/`base`), so the signed metadata still
+verifies and every file the runs cover reads back exactly.  A fresh
+peer sees the same holes, which is what partial replicas are for.
+
 ## What this is not
 
 No swarm: there is no Noise handshake, protomux, UDX, DHT or

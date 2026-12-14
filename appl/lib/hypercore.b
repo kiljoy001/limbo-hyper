@@ -555,7 +555,7 @@ create(dir: string, kp: ref KeyPair): (ref Feed, string)
 		return (nil, e2);
 	if((e3 := writefile(dir + "/data", array[0] of byte)) != nil)
 		return (nil, e3);
-	f := ref Feed(dir, fkey, kp.secret, man, big 0, big 0, big 0, nil,
+	f := ref Feed(dir, fkey, kp.secret, man, big 0, big 0, big 0, big 0, big 0, nil,
 		nil, array[0] of ref Node, array[0] of big);
 	if((e5 := f.signhead()) != nil)
 		return (nil, e5);
@@ -586,29 +586,51 @@ open(dir: string): (ref Feed, string)
 	(man, e5) := readfile(dir + "/manifest");
 	if(e5 != nil)
 		man = nil;
-	(data, e4) := readfile(dir + "/data");
-	if(e4 != nil)
-		return (nil, e4);
-	f := ref Feed(dir, key, sec, man, big 0, fork, big 0, sig,
+	first := big 0;
+	base := big 0;
+	(fb, e6) := readfile(dir + "/first");
+	if(e6 == nil && len fb >= 8)
+		first = le64(fb, 0);
+	(bb, e7) := readfile(dir + "/base");
+	if(e7 == nil && len bb >= 8)
+		base = le64(bb, 0);
+	fd := sys->open(dir + "/data", Sys->OREAD);
+	if(fd == nil)
+		return (nil, sys->sprint("%s/data: %r", dir));
+	f := ref Feed(dir, key, sec, man, first, base, big 0, fork, big 0, sig,
 		nil, array[0] of ref Node, array[0] of big);
-	# replay the blocks into the tree
-	off := 0;
-	while(off < len data){
-		framestart := off;
-		(n, off2, er) := rdu(data, off);
-		if(er != nil)
+	f.length = first;
+	# stream the frames: a 40 MB core is opened without holding it all
+	framestart := big 0;
+	for(;;){
+		(n, sz, er) := readvarint(fd);
+		if(er != nil){
+			fd = nil;
 			return (nil, "hypercore: data: " + er);
-		start := off2;
-		end := start + int n;
-		if(end > len data)
-			return (nil, "hypercore: data: block past end");
-		if(length >= big 0 && f.length >= length)
+		}
+		if(n < big 0)
+			break;			# end of file
+		if(n > big MaxBlock){
+			fd = nil;
+			return (nil, "hypercore: block too large");
+		}
+		buf := array[int n] of byte;
+		if(len buf > 0 && readn(fd, buf, len buf) != len buf){
+			fd = nil;
+			return (nil, "hypercore: data: short block");
+		}
+		if(length >= big 0 && f.length >= length){
+			fd = nil;
 			return (nil, "hypercore: more blocks than the head says");
-		if((er = remember(f, data[start:end], big framestart)) != nil)
+		}
+		if((er = remember(f, buf, framestart)) != nil){
+			fd = nil;
 			return (nil, er);
-		off = end;
+		}
+		framestart += big (sz + len buf);
 	}
-	if(length >= big 0 && f.length != length)
+	fd = nil;
+	if(length >= big 0 && first == big 0 && f.length != length)
 		return (nil, "hypercore: fewer blocks than the head says");
 	return (f, nil);
 }
@@ -629,15 +651,57 @@ rdu(b: array of byte, off: int): (big, int, string)
 	return (big 0, off, "varint truncated");
 }
 
+# readvarint reads an unterminated LEB128 from a file; -1 at EOF.
+readvarint(fd: ref Sys->FD): (big, int, string)
+{
+	v := big 0;
+	sh := 0;
+	b := array[1] of byte;
+	used := 0;
+	for(;;){
+		n := sys->read(fd, b, 1);
+		if(n < 0)
+			return (big 0, 0, sys->sprint("%r"));
+		if(n == 0){
+			if(used == 0)
+				return (big -1, 0, nil);
+			return (big 0, 0, "truncated varint");
+		}
+		used++;
+		c := int b[0];
+		v |= big (c & 16r7F) << sh;
+		if((c & 16r80) == 0)
+			return (v, used, nil);
+		sh += 7;
+		if(sh > 63)
+			return (big 0, 0, "varint overflows");
+	}
+}
+
+readn(fd: ref Sys->FD, buf: array of byte, n: int): int
+{
+	got := 0;
+	while(got < n){
+		k := sys->read(fd, buf[got:], n-got);
+		if(k < 0)
+			return -1;
+		if(k == 0)
+			break;
+		got += k;
+	}
+	return got;
+}
+
 # remember adds one block to the tree in memory (no file writes).
 remember(f: ref Feed, d: array of byte, offset: big): string
 {
 	if(len d > MaxBlock)
 		return "hypercore: block too large";
+	stored := f.length - f.first;
 	idx := big 2 * f.length;
 	n := ref Node(idx, datahash(d), big len d);
 	putnode(f, n);
-	growoff(f, f.length, offset);
+	growoff(f, stored, offset);
 	f.length++;
 	f.byteLength += big (len d + len varint(big len d));
 	f.roots = n :: f.roots;
@@ -700,12 +764,14 @@ Feed.append(f: self ref Feed, d: array of byte): (big, string)
 
 Feed.get(f: self ref Feed, i: big): (array of byte, string)
 {
-	if(i < big 0 || i >= f.length)
+	if(i < f.first || i >= f.length)
 		return (nil, "hypercore: no such block");
+	if(f.first > big 0 && i >= f.first + big len f.offsets)
+		return (nil, "hypercore: block is not in this replica");
 	fd := sys->open(f.dir + "/data", Sys->OREAD);
 	if(fd == nil)
 		return (nil, sys->sprint("%s/data: %r", f.dir));
-	if(sys->seek(fd, f.offsets[int i], Sys->SEEKSTART) < big 0)
+	if(sys->seek(fd, f.offsets[int (i - f.first)], Sys->SEEKSTART) < big 0)
 		return (nil, sys->sprint("seek: %r"));
 	hdr := array[10] of byte;
 	got := 0;
@@ -767,6 +833,8 @@ Feed.signhead(f: self ref Feed): string
 
 Feed.headok(f: self ref Feed): string
 {
+	if(f.first > big 0)
+		return "hypercore: a partial replica has no whole tree to check";
 	if(f.signature == nil)
 		return "hypercore: no signature";
 	th := treehash(f.roots);
@@ -803,6 +871,8 @@ Feed.headok(f: self ref Feed): string
 
 Feed.verify(f: self ref Feed): string
 {
+	if(f.first > big 0)
+		return "hypercore: a partial replica cannot verify the whole tree";
 	# every leaf and parent against the blocks
 	for(i := big 0; i < f.length; i++){
 		(d, e) := f.get(i);
@@ -911,6 +981,8 @@ Feed.verifyblock(f: self ref Feed, i: big, d: array of byte, proof: list of ref 
 
 Feed.truncate(f: self ref Feed, n: big): string
 {
+	if(f.first > big 0)
+		return "hypercore: cannot truncate a partial replica";
 	if(n < big 0 || n > f.length)
 		return "hypercore: cannot truncate to " + string n;
 	blocks := array[int n] of array of byte;
@@ -952,6 +1024,10 @@ savetext(f: ref Feed, path: string): string
 		body += "manifest " + hex(f.manifest) + "\n";
 	body += "length " + string f.length + "\n";
 	body += "fork " + string f.fork + "\n";
+	if(f.first > big 0){
+		body += "first " + string f.first + "\n";
+		body += "base " + string f.base + "\n";
+	}
 	if(f.signature != nil)
 		body += "signature " + hex(f.signature) + "\n";
 	for(i := big 0; i < f.length; i++){
@@ -973,6 +1049,8 @@ loadtext(dir: string, path: string): (ref Feed, string)
 	man: array of byte;
 	sig: array of byte;
 	fork := big 0;
+	first := big 0;
+	base := big 0;
 	blocks: array of array of byte;
 	n := 0;
 	s := string txt;
@@ -994,6 +1072,10 @@ loadtext(dir: string, path: string): (ref Feed, string)
 			sec = unhex(v);
 		else if((v = field(line, "fork ")) != nil)
 			fork = dec(v);
+		else if((v = field(line, "first ")) != nil)
+			first = dec(v);
+		else if((v = field(line, "base ")) != nil)
+			base = dec(v);
 		else if((v = field(line, "signature ")) != nil)
 			sig = unhex(v);
 		else if((v = field(line, "manifest ")) != nil)
@@ -1025,6 +1107,12 @@ loadtext(dir: string, path: string): (ref Feed, string)
 		return (nil, e);
 	if(man != nil && (e = writefile(dir + "/manifest", man)) != nil)
 		return (nil, e);
+	if(first > big 0){
+		if((e = writefile(dir + "/first", u64le(first))) != nil)
+			return (nil, e);
+		if((e = writefile(dir + "/base", u64le(base))) != nil)
+			return (nil, e);
+	}
 	# the data file is frames of varint(length) || block
 	frames: list of array of byte;
 	for(i := 0; i < len blocks; i++)
@@ -1035,8 +1123,9 @@ loadtext(dir: string, path: string): (ref Feed, string)
 	data := cat(ordered);
 	if((e = writefile(dir + "/data", data)) != nil)
 		return (nil, e);
-	f := ref Feed(dir, key, sec, man, big 0, fork, big 0, sig, nil,
+	f := ref Feed(dir, key, sec, man, first, base, big 0, fork, big 0, sig, nil,
 		array[0] of ref Node, array[0] of big);
+	f.length = first;
 	off := 0;
 	for(m := 0; m < len blocks; m++){
 		if((e = remember(f, blocks[m], big off)) != nil)

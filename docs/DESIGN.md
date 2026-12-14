@@ -122,14 +122,29 @@ The repo is a directory:
 key        32 bytes, the feed key (a manifest hash for a v1 feed)
 secret     64 bytes, seed || public (writable feeds only)
 manifest   the raw v1 manifest, when the feed has one
+first      u64le(first stored block), for a partial replica
+base       u64le(byte offset of that block in the core's stream)
 data       frames of varint(length) || block, in order
 head       u64le(length) || u64le(fork) || signature (64 or 68 bytes)
 ```
 
-The tree is rebuilt from `data` on open (leaf and parent hashes are
-cheap relative to reading the blocks), so the tree cannot drift from
-the data.  A feed without `head` opens read-only: its blocks still form
-a tree, it just has no signed root.
+The tree is rebuilt from `data` on open, streaming the frames from the
+file rather than holding the whole core in memory: a 39 MB blob run
+opens in about two seconds without a large allocation.  A feed without
+`head` opens read-only: its blocks still form a tree, it just has no
+signed root.
+
+**Partial replicas.** A live drive's blob core is a byte stream of
+blocks, and publishers prune old blobs, so a fresh peer can fetch the
+current files while whole ranges of blocks are gone from the network.
+Such a core can only be stored as the runs of blocks that exist.
+`first`/`base` record where the stored suffix sits in the core's byte
+stream, which is what keeps `byteOffset` in the bee's entries
+meaningful; `verify` refuses a partial replica (the signed tree covers
+blocks we do not have) and says so, while reads of stored blocks still
+work.  Blob reads compute the stream positions from `base` plus the
+stored block lengths, and fill the output array once its size is known
+from the entry rather than regrowing it per block.
 
 The text form is the interop format, one line per field:
 
@@ -221,6 +236,29 @@ open and honour 9P offsets and counts, so a `cat` and a block-aligned
 read both come out of the same bytes.  Writes are refused: the tree is
 read-only, which is what a drive from someone else's key is.
 
+## A live drive
+
+`tools/live.sh <key>` fetches a published drive with the Node stack,
+verifies its metadata core here, compares the listing with
+hyperdrive's, and reads what the network still serves.  Against
+`hyper://5f8f2d5ccde0eaced5020a53118997d838edf3927eb6e6d29b3eb5039343b462/`
+(a site of 78 files, 40 MB):
+
+```
+meta core   81 blocks, 19192 bytes, manifest head verified
+bee         78 paths, exactly hyperdrive's listing
+blob core   817 blocks, 40727412 bytes; blocks 0-10 and 157-167 gone
+runs        11-156 (1.5 MB) and 168-816 (39.0 MB)
+reads       78 files, 40543514 bytes identical to hyperdrive
+```
+
+The two blob runs are partial replicas, which is why `first`/`base`
+exist.  What this does not show is the blob core's own head signature:
+22 of its blocks are not on the network, so its tree cannot be
+rebuilt.  What it does show is that the signed metadata — every path
+and every blob range — verifies, and that the bytes those ranges name
+read back exactly.
+
 ## Testing
 
 Unit tests (`t/`):
@@ -251,7 +289,10 @@ Bugs found this way, all quiet in a self-check:
   the deeper fixtures showed it;
 - `open` truncating a 68-byte multisig signature to 64 bytes (a
   fixed 80-byte head record), which turned every manifest feed into a
-  bad compat one.
+  bad compat one;
+- file offsets and the core's byte base being mixed in a partial
+  replica (frame offsets include a varint per block; the core's byte
+  stream does not), so the first block read after a base was misaligned.
 
 The first two were found by the small feed; the last two only by the
 319-block bee and the 26-path drive.  That is the argument for testing

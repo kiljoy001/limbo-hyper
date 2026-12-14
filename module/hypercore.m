@@ -87,6 +87,10 @@ Hypercore: module
 		key:		array of byte;
 		secret:		array of byte;
 		manifest:	array of byte;	# raw v1 manifest, when the feed is signed by one
+		# a partial replica stores blocks first..length-1, whose
+		# bytes begin at base in the feed's byte stream
+		first:		big;
+		base:		big;
 		length:		big;
 		fork:		big;
 		byteLength:	big;

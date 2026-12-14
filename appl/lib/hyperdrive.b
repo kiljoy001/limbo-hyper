@@ -187,27 +187,32 @@ readblob(blobs: ref Feed, b: ref Blob): (array of byte, string)
 {
 	if(b.byteLength == big 0)
 		return (array[0] of byte, nil);
-	# where each block starts in the stream
-	starts := array[int blobs.length + 1] of big;
-	t := big 0;
-	for(i := big 0; i < blobs.length; i++){
-		starts[int i] = t;
-		(d, e) := blobs.get(i);
+	# a partial replica stores a suffix of the blocks; its bytes begin
+	# at blobs.base in the core's stream
+	nf := int (blobs.length - blobs.first);
+	starts := array[nf + 1] of big;
+	t := blobs.base;
+	for(k := 0; k < nf; k++){
+		starts[k] = t;
+		(d, e) := blobs.get(blobs.first + big k);
 		if(e != nil)
 			return (nil, e);
 		t += big len d;
 	}
-	starts[int blobs.length] = t;
-	# the block that holds byteOffset
+	starts[nf] = t;
+	if(b.byteOffset < blobs.base)
+		return (nil, "hyperdrive: the blob starts in a block this replica does not have");
 	idx := 0;
-	for(q := 0; q < len starts - 1; q++)
+	for(q := 0; q < nf; q++)
 		if(starts[q] <= b.byteOffset)
 			idx = q;
 	skip := int (b.byteOffset - starts[idx]);
-	out: array of byte;
-	got := big 0;
-	for(w := idx; got < b.byteLength && w < int blobs.length; w++){
-		(d, e) := blobs.get(big w);
+	# the size is known, so the file is filled in place rather than
+	# regrown a block at a time
+	out := array[int b.byteLength] of byte;
+	got := 0;
+	for(w := idx; got < len out && w < nf; w++){
+		(d, e) := blobs.get(blobs.first + big w);
 		if(e != nil)
 			return (nil, e);
 		if(skip > 0){
@@ -218,14 +223,11 @@ readblob(blobs: ref Feed, b: ref Blob): (array of byte, string)
 			d = d[skip:];
 			skip = 0;
 		}
-		want := int (b.byteLength - got);
+		want := len out - got;
 		if(len d > want)
 			d = d[0:want];
-		na := array[len out + len d] of byte;
-		na[0:] = out;
-		na[len out:] = d;
-		out = na;
-		got += big len d;
+		out[got:] = d;
+		got += len d;
 	}
 	return (out, nil);
 }
