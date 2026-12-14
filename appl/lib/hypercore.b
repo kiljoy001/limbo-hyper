@@ -111,6 +111,19 @@ field(line, name: string): string
 	return trim(line[len name:]);
 }
 
+# dec parses a decimal count.
+dec(s: string): big
+{
+	v := big 0;
+	for(i := 0; i < len s; i++){
+		c := int s[i];
+		if(c < '0' || c > '9')
+			break;
+		v = v * big 10 + big (c - '0');
+	}
+	return v;
+}
+
 # --- crypto --------------------------------------------------------
 
 genkeypair(): (ref KeyPair, string)
@@ -266,6 +279,121 @@ verify(pk: array of byte, msg: array of byte, sig: array of byte): int
 	return keyring->ed25519_verify(pk, msg, sig);
 }
 
+MANIFEST_FLAG_PATCH: con 1;
+MANIFEST_FLAG_PROLOGUE: con 2;
+MANIFEST_FLAG_LINKED: con 4;
+MANIFEST_FLAG_USERDATA: con 8;
+
+# manifesthash hashes the namespace and the manifest exactly as it was
+# received, so the bytes need not be re-encoded.
+manifesthash(raw: array of byte): array of byte
+{
+	ns := namespace("hypercore", 6)[3];
+	s := blake2b->init(32);
+	s.update(ns);
+	s.update(raw);
+	return s.final();
+}
+
+# defaultmanifest is the manifest hypercore 11 writes for a writable
+# core: version 1, BLAKE2b, quorum 1, one ed25519 signer with the
+# default namespace.
+defaultmanifest(pk: array of byte): array of byte
+{
+	ns := namespace("hypercore", 6)[4];
+	raw := array[70] of byte;
+	raw[0] = byte 1;		# version
+	raw[1] = byte 0;		# flags
+	raw[2] = byte 0;		# hash: blake2b
+	raw[3] = byte 1;		# quorum
+	raw[4] = byte 1;		# one signer
+	raw[5] = byte 0;		# signature: ed25519
+	raw[6:] = ns;
+	raw[38:] = pk;
+	return raw;
+}
+
+manifestparse(raw: array of byte): (ref Manifest, string)
+{
+	m := ref Manifest(0, 0, 0, nil);
+	off := 0;
+	(version, o1, e) := rdu(raw, off);
+	if(e != nil)
+		return (nil, "hypercore: manifest: " + e);
+	if(int version != 1 && int version != 2 && int version != 3)
+		return (nil, "hypercore: manifest version " + string version);
+	m.version = int version;
+	off = o1;
+	(flags, o2, e2) := rdu(raw, off);
+	if(e2 != nil)
+		return (nil, "hypercore: manifest flags: " + e2);
+	off = o2;
+	m.allowpatch = (int flags & MANIFEST_FLAG_PATCH) != 0;
+	(hashcode, o3, e3) := rdu(raw, off);
+	if(e3 != nil)
+		return (nil, "hypercore: manifest hash: " + e3);
+	if(hashcode != big 0)
+		return (nil, "hypercore: manifest hash is not blake2b");
+	off = o3;
+	(quorum, o4, e4) := rdu(raw, off);
+	if(e4 != nil)
+		return (nil, "hypercore: manifest quorum: " + e4);
+	m.quorum = int quorum;
+	off = o4;
+	(nsign, o5, e5) := rdu(raw, off);
+	if(e5 != nil)
+		return (nil, "hypercore: manifest signers: " + e5);
+	off = o5;
+	rev: list of ref Signer;
+	for(i := 0; i < int nsign; i++){
+		(sigcode, a, ea) := rdu(raw, off);
+		if(ea != nil)
+			return (nil, "hypercore: manifest signer: " + ea);
+		if(sigcode != big 0)
+			return (nil, "hypercore: signer signature is not ed25519");
+		off = a;
+		if(off + 32 > len raw)
+			return (nil, "hypercore: manifest signer namespace runs past end");
+		ns := raw[off:off+32];
+		off += 32;
+		if(off + 32 > len raw)
+			return (nil, "hypercore: manifest signer key runs past end");
+		pk := raw[off:off+32];
+		off += 32;
+		rev = ref Signer(ns, pk) :: rev;
+	}
+	signers: list of ref Signer;
+	for(; rev != nil; rev = tl rev)
+		signers = hd rev :: signers;
+	m.signers = signers;
+	return (m, nil);
+}
+
+# unwrap reads the multisig envelope hypercore 11 writes: an array of
+# proofs, each a signer index, a 64-byte ed25519 signature and a patch
+# length; then the patch nodes.
+unwrap(sig: array of byte): (int, array of byte, string)
+{
+	if(sig == nil)
+		return (-1, nil, "hypercore: no signature");
+	if(len sig == 64)
+		return (0, sig, nil);		# a bare compat signature
+	off := 0;
+	(n, o1, e) := rdu(sig, off);
+	if(e != nil)
+		return (-1, nil, "hypercore: signature: " + e);
+	if(n < big 1)
+		return (-1, nil, "hypercore: signature has no proofs");
+	off = o1;
+	(signer, o2, e2) := rdu(sig, off);
+	if(e2 != nil)
+		return (-1, nil, "hypercore: signature: " + e2);
+	off = o2;
+	if(off + 64 > len sig)
+		return (-1, nil, "hypercore: signature runs past end");
+	return (int signer, sig[off:off+64], nil);
+}
+
 # --- flat tree geometry --------------------------------------------
 
 pow2(n: int): big
@@ -415,15 +543,19 @@ varint(v: big): array of byte
 
 create(dir: string, kp: ref KeyPair): (ref Feed, string)
 {
-	if((e := mkdir(dir)) != nil)
+	if((e0 := mkdir(dir)) != nil)
+		return (nil, e0);
+	man := defaultmanifest(kp.public);
+	fkey := manifesthash(man);
+	if((e := writefile(dir + "/key", fkey)) != nil)
 		return (nil, e);
-	if((e1 := writefile(dir + "/key", kp.public)) != nil)
+	if((e1 := writefile(dir + "/manifest", man)) != nil)
 		return (nil, e1);
 	if((e2 := writefile(dir + "/secret", kp.secret)) != nil)
 		return (nil, e2);
 	if((e3 := writefile(dir + "/data", array[0] of byte)) != nil)
 		return (nil, e3);
-	f := ref Feed(dir, kp.public, kp.secret, big 0, big 0, big 0, nil,
+	f := ref Feed(dir, fkey, kp.secret, man, big 0, big 0, big 0, nil,
 		nil, array[0] of ref Node, array[0] of big);
 	if((e5 := f.signhead()) != nil)
 		return (nil, e5);
@@ -449,12 +581,15 @@ open(dir: string): (ref Feed, string)
 			return (nil, "hypercore: short head");
 		length = le64(head, 0);
 		fork = le64(head, 8);
-		sig = head[16:80];
+		sig = head[16:];
 	}
+	(man, e5) := readfile(dir + "/manifest");
+	if(e5 != nil)
+		man = nil;
 	(data, e4) := readfile(dir + "/data");
 	if(e4 != nil)
 		return (nil, e4);
-	f := ref Feed(dir, key, sec, big 0, fork, big 0, sig,
+	f := ref Feed(dir, key, sec, man, big 0, fork, big 0, sig,
 		nil, array[0] of ref Node, array[0] of big);
 	# replay the blocks into the tree
 	off := 0;
@@ -600,11 +735,33 @@ Feed.signhead(f: self ref Feed): string
 	if(f.secret == nil)
 		return "hypercore: feed is not writable";
 	th := treehash(f.roots);
-	(sig, e) := sign(f.secret[0:32], treesignable(th, f.length, f.fork));
-	if(e != nil)
-		return e;
-	f.signature = sig;
-	head := cat(u64le(f.length) :: u64le(f.fork) :: sig :: nil);
+	if(f.manifest != nil){
+		# a v1 manifest feed: TREE || manifestHash || tree || len || fork,
+		# wrapped in the multisig envelope hypercore writes.
+		mh := manifesthash(f.manifest);
+		msg := array[112] of byte;
+		msg[0:] = treens();
+		msg[32:] = mh;
+		msg[64:] = th;
+		msg[96:] = u64le(f.length);
+		msg[104:] = u64le(f.fork);
+		(inner, e) := sign(f.secret[0:32], msg);
+		if(e != nil)
+			return e;
+		env := array[68] of byte;
+		env[0] = byte 1;		# one proof
+		env[1] = byte 0;		# signer 0
+		env[2:] = inner;
+		env[66] = byte 0;		# no patch
+		env[67] = byte 0;		# no patch nodes
+		f.signature = env;
+	}else{
+		(sig, e2) := sign(f.secret[0:32], treesignable(th, f.length, f.fork));
+		if(e2 != nil)
+			return e2;
+		f.signature = sig;
+	}
+	head := cat(u64le(f.length) :: u64le(f.fork) :: f.signature :: nil);
 	return writefile(f.dir + "/head", head);
 }
 
@@ -613,6 +770,32 @@ Feed.headok(f: self ref Feed): string
 	if(f.signature == nil)
 		return "hypercore: no signature";
 	th := treehash(f.roots);
+	if(f.manifest != nil){
+		# a v1 manifest feed: the key is the manifest hash and a
+		# declared signer signs TREE || manifestHash || tree || …
+		(m, e) := manifestparse(f.manifest);
+		if(e != nil)
+			return e;
+		if(m.quorum != 1 || m.signers == nil || tl m.signers != nil)
+			return "hypercore: only single-signer manifests are checked";
+		mh := manifesthash(f.manifest);
+		if(!eq(mh, f.key))
+			return "hypercore: manifest hash is not the feed key";
+		(idx, inner, e2) := unwrap(f.signature);
+		if(e2 != nil)
+			return e2;
+		if(idx != 0)
+			return "hypercore: the signature is by signer " + string idx;
+		msg := array[112] of byte;
+		msg[0:] = treens();
+		msg[32:] = mh;
+		msg[64:] = th;
+		msg[96:] = u64le(f.length);
+		msg[104:] = u64le(f.fork);
+		if(verify((hd m.signers).publickey, msg, inner))
+			return nil;
+		return "hypercore: head signature does not verify";
+	}
 	if(verify(f.key, treesignable(th, f.length, f.fork), f.signature))
 		return nil;
 	return "hypercore: head signature does not verify";
@@ -765,6 +948,8 @@ savetext(f: ref Feed, path: string): string
 	body := "key " + hex(f.key) + "\n";
 	if(f.secret != nil)
 		body += "secret " + hex(f.secret) + "\n";
+	if(f.manifest != nil)
+		body += "manifest " + hex(f.manifest) + "\n";
 	body += "length " + string f.length + "\n";
 	body += "fork " + string f.fork + "\n";
 	if(f.signature != nil)
@@ -785,6 +970,7 @@ loadtext(dir: string, path: string): (ref Feed, string)
 		return (nil, e);
 	key: array of byte;
 	sec: array of byte;
+	man: array of byte;
 	sig: array of byte;
 	fork := big 0;
 	blocks: array of array of byte;
@@ -807,14 +993,20 @@ loadtext(dir: string, path: string): (ref Feed, string)
 		else if((v = field(line, "secret ")) != nil)
 			sec = unhex(v);
 		else if((v = field(line, "fork ")) != nil)
-			fork = big v;
+			fork = dec(v);
 		else if((v = field(line, "signature ")) != nil)
 			sig = unhex(v);
+		else if((v = field(line, "manifest ")) != nil)
+			man = unhex(v);
 		else if((v = field(line, "block ")) != nil){
 			j := 0;
 			while(j < len v && v[j] != ' ')
 				j++;
-			d := unhex(v[j+1:]);
+			d: array of byte;
+			if(j >= len v)
+				d = array[0] of byte;		# an empty block
+			else
+				d = unhex(v[j+1:]);
 			if(d == nil)
 				return (nil, "hypercore: bad block line");
 			na := array[n + 1] of array of byte;
@@ -831,6 +1023,8 @@ loadtext(dir: string, path: string): (ref Feed, string)
 		return (nil, e);
 	if(sec != nil && (e = writefile(dir + "/secret", sec)) != nil)
 		return (nil, e);
+	if(man != nil && (e = writefile(dir + "/manifest", man)) != nil)
+		return (nil, e);
 	# the data file is frames of varint(length) || block
 	frames: list of array of byte;
 	for(i := 0; i < len blocks; i++)
@@ -841,7 +1035,7 @@ loadtext(dir: string, path: string): (ref Feed, string)
 	data := cat(ordered);
 	if((e = writefile(dir + "/data", data)) != nil)
 		return (nil, e);
-	f := ref Feed(dir, key, sec, big 0, fork, big 0, sig, nil,
+	f := ref Feed(dir, key, sec, man, big 0, fork, big 0, sig, nil,
 		array[0] of ref Node, array[0] of big);
 	off := 0;
 	for(m := 0; m < len blocks; m++){
@@ -851,6 +1045,11 @@ loadtext(dir: string, path: string): (ref Feed, string)
 	}
 	if(sec != nil){
 		if((e = f.signhead()) != nil)
+			return (nil, e);
+	}
+	else if(sig != nil){
+		head := cat(u64le(f.length) :: u64le(f.fork) :: sig :: nil);
+		if((e = writefile(dir + "/head", head)) != nil)
 			return (nil, e);
 	}
 	return (f, nil);

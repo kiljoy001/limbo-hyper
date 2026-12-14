@@ -12,6 +12,9 @@ include "draw.m";
 include "arg.m";
 	arg: Arg;
 
+include "string.m";
+	str: String;
+
 include "hypercore.m";
 	hc: Hypercore;
 	Feed: import hc;
@@ -50,6 +53,9 @@ init(nil: ref Draw->Context, args: list of string)
 	arg = load Arg Arg->PATH;
 	if(arg == nil)
 		fail("cannot load Arg");
+	str = load String String->PATH;
+	if(str == nil)
+		fail("cannot load String");
 	hc = load Hypercore Hypercore->PATH;
 	if(hc == nil)
 		fail("cannot load Hypercore");
@@ -177,7 +183,10 @@ doget(args: list of string)
 	f := openfeed(hd args);
 	if(tl args == nil)
 		usage();
-	(d, e) := f.get(big hd tl args);
+	(idx, ok) := str->tobig(hd tl args, 10);
+	if(ok == nil)
+		fail("bad block index");
+	(d, e) := f.get(idx);
 	if(e != nil)
 		fail(e);
 	if(tl tl args != nil){
@@ -241,7 +250,10 @@ dotruncate(args: list of string)
 	if(args == nil || tl args == nil)
 		usage();
 	f := openfeed(hd args);
-	if((e := f.truncate(big hd tl args)) != nil)
+	(n, ok) := str->tobig(hd tl args, 10);
+	if(ok == nil)
+		fail("bad length");
+	if((e := f.truncate(n)) != nil)
 		fail(e);
 	sys->print("%bd %bd\n", f.length, f.fork);
 }

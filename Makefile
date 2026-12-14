@@ -24,6 +24,12 @@ $(ROOT)/dis/lib/%.dis: appl/lib/%.b module/%.m
 	@mkdir -p $(ROOT)/dis/lib
 	$(LIMBO) -I$(MODDIR) -gw -o $@ $<
 
+# a later module's interface embeds the earlier one's types, so a change
+# in hypercore must recompile what sits above it
+$(ROOT)/dis/lib/hyperbee.dis: $(ROOT)/dis/lib/hypercore.dis
+$(ROOT)/dis/lib/hyperdrive.dis: $(ROOT)/dis/lib/hyperbee.dis
+$(ROOT)/dis/lib/hyperfs.dis: $(ROOT)/dis/lib/hyperdrive.dis
+
 $(ROOT)/dis/%.dis: appl/cmd/%.b $(LIBDIS)
 	@mkdir -p $(ROOT)/dis
 	$(LIMBO) -I$(MODDIR) -gw -o $@ $<
@@ -52,7 +58,8 @@ stage:
 # fixtures copies the Node-written test vectors the tests read.
 fixtures:
 	@mkdir -p $(ROOT)/tmp
-	@for f in feed1.txt hbee.txt hdrive-meta.txt hdrive-blobs.txt; do \
+	@for f in real.txt feed1.txt hbee.txt hdrive-meta.txt hdrive-blobs.txt \
+		  hdrive-expect.txt; do \
 		test -f /tmp/opencode/$$f && cp /tmp/opencode/$$f $(ROOT)/tmp/$$f || true; \
 	done
 	@chmod 666 $(ROOT)/tmp/*.txt 2>/dev/null || true

@@ -65,6 +65,9 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.fatal("load feed: " + e);
 		return;
 	}
+	# the deep bee is a manifest feed; the whole feed must verify
+	if((e = f.verify()) != nil)
+		t.error("verify bee feed: " + e);
 	(b, e2) := hbee->open(f);
 	if(e2 != nil){
 		t.fatal("open bee: " + e2);
@@ -92,13 +95,14 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.error("fewer entries than expected");
 
 	# lookups
-	(v, e4) := b.get(array of byte "c");
+	(v, e4) := b.get(array of byte "k010");
 	if(e4 != nil)
-		t.error("get c: " + e4);
+		t.error("get k010: " + e4);
 	else
-		t.assertseq(string v, "bee-three", "get c");
-	t.assert(b.has(array of byte "a"), "has a");
-	t.assert(!b.has(array of byte "g"), "g was deleted");
+		t.assertseq(string v, "value for k010", "get k010");
+	t.assert(b.has(array of byte "k001"), "has k001");
+	t.assert(!b.has(array of byte "k000"), "k000 was deleted");
+	t.assert(!b.has(array of byte "k017"), "k017 was deleted");
 	(_, e5) := b.get(array of byte "zzz");
 	t.assertnotnil(e5, "missing key is an error");
 

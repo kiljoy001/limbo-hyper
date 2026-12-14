@@ -59,9 +59,13 @@ initkey(outlen: int, key: array of byte): ref State
 	if(len key > 64)
 		return s;
 	s.h[0] = s.h[0] ^ big (len key << 8);
-	block := array[BlockSize] of byte;
-	block[0:] = key;
-	s.update(block);
+	# the key block is one full block, compressed before any data
+	for(i := 0; i < len key; i++)
+		s.buf[i] = key[i];
+	s.buflen = BlockSize;
+	s.t = big BlockSize;
+	compress(s, 0);
+	s.buflen = 0;
 	return s;
 }
 
@@ -75,7 +79,10 @@ State.update(s: self ref State, d: array of byte): int
 		s.buf[s.buflen:] = d[n:n+take];
 		s.buflen += take;
 		n += take;
-		if(s.buflen == BlockSize){
+		# a full buffer is only compressed when more data follows:
+		# the last block is the one final() sets the final flag on,
+		# even when the message is an exact multiple of the block size.
+		if(s.buflen == BlockSize && n < len d){
 			s.t += big BlockSize;
 			compress(s, 0);
 			s.buflen = 0;

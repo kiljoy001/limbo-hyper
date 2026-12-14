@@ -114,31 +114,36 @@ init(nil: ref Draw->Context, nil: list of string)
 	r = treq(ref Tmsg.Attach(nt(), 0, Styx->NOFID, "none", ""));
 	t.assert(r != nil, "attach reply");
 
-	# a file at the root, read whole
-	r = treq(ref Tmsg.Walk(nt(), 0, 1, array[] of { "hello.txt" }));
+	# a 4 KB file two directories down, read whole
+	r = treq(ref Tmsg.Walk(nt(), 0, 1, array[] of { "dir0", "file04.bin" }));
 	pick q := r {
-	Walk =>	t.asserteq(len q.qids, 1, "walked to hello.txt");
-	Error =>	t.error("walk hello.txt: " + q.ename);
+	Walk =>	t.asserteq(len q.qids, 2, "walked to dir0/file04.bin");
+	Error =>	t.error("walk file04: " + q.ename);
 	}
 	treq(ref Tmsg.Open(nt(), 1, Styx->OREAD));
-	r = treq(ref Tmsg.Read(nt(), 1, big 0, 1024));
+	r = treq(ref Tmsg.Read(nt(), 1, big 0, 8192));
 	pick q := r {
-	Read =>	t.assertseq(string q.data, "hello from a hyperdrive\n", "hello.txt bytes");
-	Error =>	t.error("read hello.txt: " + q.ename);
+	Read =>	t.asserteq(len q.data, 4096, "file04 is 4096 bytes over 9P");
+		ok := 1;
+		for(i := 0; i < len q.data; i++)
+			if(int q.data[i] != (4*37 + i*11 + 5) % 251)
+				ok = 0;
+		t.assert(ok, "file04 bytes");
+	Error =>	t.error("read file04: " + q.ename);
 	}
 	treq(ref Tmsg.Clunk(nt(), 1));
 
 	# stat carries the size
-	treq(ref Tmsg.Walk(nt(), 0, 2, array[] of { "hello.txt" }));
+	treq(ref Tmsg.Walk(nt(), 0, 2, array[] of { "dir0", "file04.bin" }));
 	r = treq(ref Tmsg.Stat(nt(), 2));
 	pick q := r {
-	Stat =>	t.assert(q.stat.length == big 24, "stat length 24");
-	Error =>	t.error("stat hello.txt: " + q.ename);
+	Stat =>	t.assert(q.stat.length == big 4096, "stat length 4096");
+	Error =>	t.error("stat file04: " + q.ename);
 	}
 	treq(ref Tmsg.Clunk(nt(), 2));
 
 	# a directory lists its children
-	r = treq(ref Tmsg.Walk(nt(), 0, 3, array[] of { "dir" }));
+	r = treq(ref Tmsg.Walk(nt(), 0, 3, array[] of { "dir0" }));
 	pick q := r {
 	Walk =>	t.assert((q.qids[0].qtype & Styx->QTDIR) != 0, "dir is a directory");
 	Error =>	t.error("walk dir: " + q.ename);
@@ -146,28 +151,32 @@ init(nil: ref Draw->Context, nil: list of string)
 	treq(ref Tmsg.Open(nt(), 3, Styx->OREAD));
 	r = treq(ref Tmsg.Read(nt(), 3, big 0, 8192));
 	pick q := r {
-	Read =>	t.assert(strstr(string q.data, "a.txt") >= 0 && strstr(string q.data, "b.txt") >= 0,
-			"dir lists a.txt and b.txt");
+	Read =>	t.assert(strstr(string q.data, "file04.bin") >= 0 && strstr(string q.data, "file08.bin") >= 0,
+			"dir0 lists its files");
 	Error =>	t.error("read dir: " + q.ename);
 	}
 	treq(ref Tmsg.Clunk(nt(), 3));
 
-	# walking through two levels
-	r = treq(ref Tmsg.Walk(nt(), 0, 4, array[] of { "dir", "a.txt" }));
+	# walking through three levels to a nested file
+	r = treq(ref Tmsg.Walk(nt(), 0, 4, array[] of { "dir1", "nested", "deeper", "file05.bin" }));
 	pick q := r {
-	Walk =>	t.asserteq(len q.qids, 2, "walked through dir");
-	Error =>	t.error("walk dir/a.txt: " + q.ename);
+	Walk =>	t.asserteq(len q.qids, 4, "walked to the nested file");
+	Error =>	t.error("walk nested file: " + q.ename);
 	}
 	treq(ref Tmsg.Open(nt(), 4, Styx->OREAD));
-	r = treq(ref Tmsg.Read(nt(), 4, big 0, 64));
+	r = treq(ref Tmsg.Read(nt(), 4, big 0, 16));
 	pick q := r {
-	Read =>	t.assertseq(string q.data, "a\n", "dir/a.txt bytes");
-	Error =>	t.error("read dir/a.txt: " + q.ename);
+	Read =>	ok := 1;
+		for(i := 0; i < len q.data; i++)
+			if(int q.data[i] != (5*37 + i*11 + 5) % 251)
+				ok = 0;
+		t.assert(ok && len q.data == 16, "nested file bytes");
+	Error =>	t.error("read nested file: " + q.ename);
 	}
 	treq(ref Tmsg.Clunk(nt(), 4));
 
-	# a file across blob blocks, read from an offset
-	r = treq(ref Tmsg.Walk(nt(), 0, 5, array[] of { "big.bin" }));
+	# a 200 KB file, read from an offset near a blob boundary
+	r = treq(ref Tmsg.Walk(nt(), 0, 5, array[] of { "dir0", "file08.bin" }));
 	pick q := r {
 	Error =>	t.error("walk big.bin: " + q.ename);
 	}
@@ -177,11 +186,11 @@ init(nil: ref Draw->Context, nil: list of string)
 	Read =>
 		ok := 1;
 		for(i := 0; i < len q.data; i++)
-			if(int q.data[i] != ((65530+i)*7+3) % 251)
+			if(int q.data[i] != (8*37 + (65530+i)*11 + 5) % 251)
 				ok = 0;
-		t.assert(ok, "big.bin bytes at the block boundary");
+		t.assert(ok, "file08 bytes at the offset");
 		t.asserteq(len q.data, 16, "read 16 bytes at an offset");
-	Error =>	t.error("read big.bin: " + q.ename);
+	Error =>	t.error("read file08: " + q.ename);
 	}
 	treq(ref Tmsg.Clunk(nt(), 5));
 

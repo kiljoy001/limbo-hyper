@@ -77,13 +77,28 @@ while the top two are siblings, replace them with their parent.
 
 ## The head
 
-A compat feed (no manifest) signs:
+hypercore 11 writes **manifest feeds**: the feed key is the hash of a
+v1 manifest, a declared Ed25519 signer signs the head, and the
+signature is a multisig envelope (68 bytes for one signer: proof count,
+signer index, 64-byte signature, no patch).  An older **compat** feed
+has no manifest: its key is the signer itself and the signature is a
+bare 64 bytes.
+
+The signed bytes are:
 
 ```
-TREE || treeHash || u64le(length) || u64le(fork)
+manifest feed: TREE || manifestHash || treeHash || u64le(length) || u64le(fork)   (112)
+compat feed:   TREE || treeHash || u64le(length) || u64le(fork)                    (80)
 ```
 
-where `TREE` is the first of `namespace("hypercore", 6)`, i.e.
+A manifest's hash is `BLAKE2b(MANIFEST_NS || encoded manifest)`, where
+`MANIFEST_NS` is `namespace("hypercore", 6)[3]`; because the raw
+manifest bytes are kept, hashing never re-encodes them.  Both feed
+forms are verified here, and both are written: a new feed gets the
+default one-signer manifest and its head is signed with the multisig
+envelope, so `hypercore`'s own `Verifier` accepts it.
+
+`TREE` is the first of `namespace("hypercore", 6)`, i.e.
 
 ```
 ns     = BLAKE2b("hypercore")
@@ -104,10 +119,11 @@ file, bumps the fork, re-signs, and the reopened feed verifies again.
 The repo is a directory:
 
 ```
-key        32 bytes, the feed key
+key        32 bytes, the feed key (a manifest hash for a v1 feed)
 secret     64 bytes, seed || public (writable feeds only)
+manifest   the raw v1 manifest, when the feed has one
 data       frames of varint(length) || block, in order
-head       u64le(length) || u64le(fork) || signature(64)
+head       u64le(length) || u64le(fork) || signature (64 or 68 bytes)
 ```
 
 The tree is rebuilt from `data` on open (leaf and parent hashes are
@@ -212,20 +228,34 @@ Unit tests (`t/`):
 | Test | What it pins |
 |---|---|
 | blake2b | RFC vectors, keyed vector from libsodium, split updates |
-| hcore | Node's feed: tree hash, signature, blocks, proofs, tamper, truncate, reopen |
-| bee | Node's bee: order, get, has, deletion |
-| drive | Node's drive: listing, small/empty/large files, missing path |
-| fs | 9P: walk, stat, dir read, two-level walk, offset read, refusals |
+| hcore | hypercore 11's manifest feed (tree hash, signer, proofs, fork) and a compat feed |
+| bee | 300 keys, 18 deletions, 319 blocks: order, get, has |
+| drive | 26 paths, 0..200 KB files, symlink, missing path, both feeds verified |
+| fs | 9P: walk, stat, dir read, three-level walk, offset read, symlink, refusals |
 
 Cross-check (`tools/interop.sh`): Node writes a feed, a bee and a drive
 with `hypercore-crypto`, `hyperbee` and `hyperdrive`; this tree reads
 and verifies them.  The other direction, a feed written here and
 verified by `hypercore-crypto`, closes the loop on the signature.
 
-Two bugs found this way, both quiet in a self-check: the roots hashing
-order (descending lists hashed as-is), and the repo's byte offsets
-counting only block bytes rather than the varint frame (so `get` read
-the wrong block after the first).
+Bugs found this way, all quiet in a self-check:
+
+- the roots hashing order (descending lists hashed as-is, so the head
+  signature was over a different tree hash);
+- the repo's byte offsets counting only block bytes rather than the
+  varint frame (so `get` read the wrong block after the first);
+- BLAKE2b compressing a full 128-byte buffer immediately *and* a final
+  empty block, which is wrong exactly when a message length is a
+  multiple of 128 — the leaf hash of a 119-byte bee node whose
+  `0x00 || len || data` prefix is 128 bytes came out wrong, and only
+  the deeper fixtures showed it;
+- `open` truncating a 68-byte multisig signature to 64 bytes (a
+  fixed 80-byte head record), which turned every manifest feed into a
+  bad compat one.
+
+The first two were found by the small feed; the last two only by the
+319-block bee and the 26-path drive.  That is the argument for testing
+on "typical" data rather than one 20-byte block.
 
 ## Next
 

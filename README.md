@@ -103,26 +103,37 @@ cat /n/hyper/dir/a.txt
 `tools/interop.sh` runs the cross-checks with the Node packages:
 
 ```
-ok   Node feed loaded and verified here
-ok   Limbo feed verified by hypercore-crypto
-ok   Hyperbee read in order, 7 entries
-ok   Hyperdrive listing matches hyperdrive
-ok   every drive file read byte for byte
+ok   hypercore 11 feed (manifest, fork) verified here (ok 11 blocks 171 bytes)
+ok   feed written here accepted by hypercore/Verifier (ok   6 blocks, manifest feed, …)
+ok   compat feed verified here (ok 6 blocks 35 bytes)
+ok   deep Hyperbee read in order, 282 entries (blocks 319 entries 282)
+ok   the bee's 319-block feed verified (ok 319 blocks 26882 bytes)
+ok   both drive feeds verified (meta blocks 27 blob blocks 29 entries 26)
+ok   Hyperdrive listing matches hyperdrive (26 paths)
+ok   every drive file read byte for byte (26 paths, 0..200 KB)
 interop: every check agrees with the Node packages
 ```
 
-That is a real Ed25519 head signature over a real flat-tree hash
-verified by `hypercore-crypto`, in both directions, plus bee and drive
-reads compared against `hyperbee` and `hyperdrive`.
+The important one is the second line: a feed written here is verified by
+`hypercore`'s own `Verifier` — the manifest hash, the multisig head
+envelope and the Ed25519 signature over
+`TREE || manifestHash || treeHash || length || fork` — not by a
+reimplementation of its signable.  In the other direction, a feed
+hypercore 11 wrote (manifest, 68-byte multisig signature, a fork from a
+truncation) is re-hashed and verified here.  The bee is 300 keys with
+deletions across 319 blocks; the drive is 26 paths, four directories,
+files from 0 bytes to 200 KB, a symlink, and every byte is compared.
 
 ## What this is not
 
 No swarm: there is no Noise handshake, protomux, UDX, DHT or
 holepunching here, so feeds are moved as files (the text form) or read
 from a store, not fetched from peers.  There is also no bee writing
-(the reader only), and no encryption or multi-signer manifests; a
-drive's blob core is given to the reader rather than looked up by the
-content key a manifest would derive.  Those are the next layers.
+(the reader only) and no encryption.  Manifests are read for the
+single-signer, quorum-1 case: multi-signer quorums, prologues and
+patched proofs are refused rather than guessed.  A drive's blob core is
+given to the reader rather than looked up by the content key its
+manifest would derive.  Those are the next layers.
 
 ## Licence
 

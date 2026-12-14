@@ -95,6 +95,11 @@ Drive.read(d: self ref Drive, path: string): (array of byte, string)
 	(v, e) := d.bee.get(key);
 	if(e != nil)
 		return (nil, e);
+	(f, e0) := entryjson(path, v);
+	if(e0 != nil)
+		return (nil, e0);
+	if(f.link != nil)
+		return (nil, "hyperdrive: " + path + " is a symlink to " + f.link);
 	(vb, e2) := blobof(v);
 	if(e2 != nil)
 		return (nil, e2);
@@ -163,7 +168,17 @@ entryjson(path: string, v: array of byte): (ref File, string)
 	e2 := j.get("executable");
 	if(e2 != nil && e2.istrue())
 		ex = 1;
-	return (ref File(path, size, ex), nil);
+	link: string;
+	ln := j.get("linkname");
+	if(ln != nil && ln.isstring()){
+		pick sv := ln {
+		String =>
+			link = sv.s;
+		* =>
+			link = nil;
+		}
+	}
+	return (ref File(path, size, ex, link), nil);
 }
 
 # readblob copies a range of the blob core.  byteOffset is an offset

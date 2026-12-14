@@ -51,6 +51,23 @@ Hypercore: module
 	# TREE || treeHash || length || fork.
 	treesignable: fn(th: array of byte, length, fork: big): array of byte;
 
+	# A v1 manifest's hash is the feed key; its signers sign heads.
+	Manifest: adt {
+		version:	int;
+		allowpatch:	int;
+		quorum:		int;
+		signers:	list of ref Signer;
+	};
+	Signer: adt {
+		namespace:	array of byte;
+		publickey:	array of byte;
+	};
+	manifestparse: fn(raw: array of byte): (ref Manifest, string);
+	manifesthash: fn(raw: array of byte): array of byte;
+
+	# multisig envelope: the ed25519 signature of one signer in it
+	unwrap: fn(sig: array of byte): (int, array of byte, string);
+
 	sign: fn(seed: array of byte, msg: array of byte): (array of byte, string);
 	verify: fn(pk: array of byte, msg: array of byte, sig: array of byte): int;
 
@@ -69,6 +86,7 @@ Hypercore: module
 		dir:		string;
 		key:		array of byte;
 		secret:		array of byte;
+		manifest:	array of byte;	# raw v1 manifest, when the feed is signed by one
 		length:		big;
 		fork:		big;
 		byteLength:	big;

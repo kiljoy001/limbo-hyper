@@ -14,6 +14,7 @@ Hyperdrive: module
 		path:	string;
 		size:	big;
 		executable: int;
+		link:	string;		# a symlink's target, or nil
 	};
 
 	Drive: adt {

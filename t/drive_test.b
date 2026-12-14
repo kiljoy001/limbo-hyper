@@ -1,9 +1,9 @@
 implement DriveTest;
 
 #
-# drive_test - read a Hyperdrive Node's hyperdrive wrote: the bee names
-# the blob core, the paths and sizes, and the bytes come from the blob
-# core in blob-sized ranges.
+# drive_test - read a Hyperdrive Node's hyperdrive wrote: two manifest
+# feeds, 26 paths, files of 0 bytes to 200 KB, a symlink, and a check
+# that every byte comes back as hyperdrive itself gave it.
 #
 
 include "sys.m";
@@ -35,8 +35,6 @@ DriveTest: module
 };
 
 stderr: ref Sys->FD;
-metadir := "/tmp/hdrive-meta";
-blobdir := "/tmp/hdrive-blobs";
 
 init(nil: ref Draw->Context, nil: list of string)
 {
@@ -64,88 +62,144 @@ init(nil: ref Draw->Context, nil: list of string)
 
 	t := testing->newT("hyperdrive");
 
-	(meta, e) := hc->loadtext(metadir, "/tmp/hdrive-meta.txt");
+	(meta, e) := hc->loadtext("/tmp/hdrive-meta", "/tmp/hdrive-meta.txt");
 	if(e != nil){
 		t.log("no drive fixture (" + e + "); run tools/node/mkhdrive.js");
 		finish(t);
 		return;
 	}
-	(blobs, e2) := hc->loadtext(blobdir, "/tmp/hdrive-blobs.txt");
+	(blobs, e2) := hc->loadtext("/tmp/hdrive-blobs", "/tmp/hdrive-blobs.txt");
 	if(e2 != nil){
 		t.fatal("load blobs: " + e2);
 		return;
 	}
+	# both cores are manifest feeds and must verify end to end
+	if((e = meta.verify()) != nil)
+		t.error("verify metadata feed: " + e);
+	if((e = blobs.verify()) != nil)
+		t.error("verify blob feed: " + e);
+
 	(b, e3) := hbee->open(meta);
 	if(e3 != nil){
 		t.fatal("open bee: " + e3);
 		return;
 	}
-	# a compat bee names its blob core in the header; a new drive
-	# derives the blob key from a manifest instead, and the core is
-	# given to the reader directly here.
-	if(b.content != nil){
-		t.asserteq(len b.content, 32, "content feed key is 32 bytes");
-		same := 1;
-		for(i := 0; i < 32; i++)
-			if(b.content[i] != blobs.key[i])
-				same = 0;
-		t.assert(same, "content feed is the blob core");
-	}else
-		t.log("content key is derived from a manifest; blob core given");
-
 	(d, e4) := hdrive->open(b, blobs);
 	if(e4 != nil){
 		t.fatal("open drive: " + e4);
 		return;
 	}
 
-	(files, e5) := d.files("/");
+	(want, e5) := expectlines("/tmp/hdrive-expect.txt");
 	if(e5 != nil){
-		t.error("files: " + e5);
-	}else{
-		want := array[] of { "/big.bin", "/dir/a.txt", "/dir/b.txt", "/empty", "/hello.txt" };
-		n := 0;
-		for(l := files; l != nil; l = tl l)
-			n++;
-		t.asserteq(n, len want, "five files listed");
-		i := 0;
-		for(l = files; l != nil && i < len want; l = tl l){
-			t.assertseq((hd l).path, want[i], "file " + string i);
-			i++;
+		t.error("expectations: " + e5);
+		finish(t);
+		return;
+	}
+	(files, e6) := d.files("/");
+	if(e6 != nil){
+		t.error("files: " + e6);
+		finish(t);
+		return;
+	}
+	n := 0;
+	mismatch := 0;
+	for(l := files; l != nil; l = tl l){
+		if(want == nil){
+			mismatch++;
+			break;
 		}
+		if((hd l).path != (hd want))
+			mismatch++;
+		want = tl want;
+		n++;
 	}
+	if(want != nil)
+		mismatch++;
+	t.asserteq(n, countfiles(files), "files counted");
+	t.assert(mismatch == 0, "listing matches hyperdrive (" + string n + " entries)");
+	t.asserteq(n, 26, "26 paths");
 
-	# the small file
-	(h, e6) := d.read("/hello.txt");
-	t.assert(e6 == nil, "read hello: " + e6);
-	if(e6 == nil)
-		t.assertseq(string h, "hello from a hyperdrive\n", "hello contents");
-	# a file in a directory
-	(a, e7) := d.read("/dir/a.txt");
-	t.assert(e7 == nil, "read a.txt: " + e7);
-	if(e7 == nil)
-		t.assertseq(string a, "a\n", "a.txt contents");
-	# the empty file
-	(z, e8) := d.read("/empty");
-	t.assert(e8 == nil, "read empty: " + e8);
-	if(e8 == nil)
+	# a 4 KB file, a 200 KB file that spans blobs, and an empty one
+	checkfile(t, d, "/dir0/file04.bin", 4096, 4);
+	checkfile(t, d, "/dir0/file08.bin", 204800, 8);
+	checkfile(t, d, "/dir1/nested/deeper/file05.bin", 65535, 5);
+	(z, ez) := d.read("/empty-dir/.keep");
+	t.assert(ez == nil, "read .keep: " + ez);
+	if(ez == nil)
 		t.asserteq(len z, 0, "empty file is empty");
-	# a file that crosses a blob block boundary
-	(bigdata, e9) := d.read("/big.bin");
-	t.assert(e9 == nil, "read big.bin: " + e9);
-	if(e9 == nil){
-		t.asserteq(len bigdata, 100*1024, "big.bin size");
-		ok := 1;
-		for(i := 0; i < len bigdata; i++)
-			if(int bigdata[i] != (i*7+3) % 251)
-				ok = 0;
-		t.assert(ok, "big.bin bytes");
-	}
-	# reading a path that is not there is an error
-	(_, e10) := d.read("/nope");
-	t.assertnotnil(e10, "missing file is an error");
+
+	# a symlink is listed, and is not a blob to read
+	(link, el) := d.read("/link-to-hello");
+	t.assert(el != nil && link == nil, "a symlink is not read as a blob");
+	if(el != nil)
+		t.assert(strstr(el, "symlink") >= 0, "the error names the symlink");
+
+	# a path that is not there is an error
+	(_, e7) := d.read("/nope");
+	t.assertnotnil(e7, "missing file is an error");
 
 	finish(t);
+}
+
+# checkfile reads a file and checks its length and its bytes, which
+# mkhdrive.js fills with (index*37 + k*11 + 5) % 251.
+checkfile(t: ref Testing->T, d: ref Drive, path: string, size, index: int)
+{
+	(data, e) := d.read(path);
+	if(e != nil){
+		t.error("read " + path + ": " + e);
+		return;
+	}
+	t.asserteq(len data, size, path + " size");
+	ok := 1;
+	for(k := 0; k < len data; k++)
+		if(int data[k] != (index*37 + k*11 + 5) % 251)
+			ok = 0;
+	t.assert(ok, path + " bytes");
+}
+
+countfiles(l: list of ref File): int
+{
+	n := 0;
+	for(; l != nil; l = tl l)
+		n++;
+	return n;
+}
+
+expectlines(path: string): (list of string, string)
+{
+	fd := sys->open(path, Sys->OREAD);
+	if(fd == nil)
+		return (nil, "no expectations");
+	buf := array[8*1024*1024] of byte;
+	n := sys->read(fd, buf, len buf);
+	fd = nil;
+	if(n <= 0)
+		return (nil, "empty expectations");
+	txt := string buf[0:n];
+	out := array[256] of string;
+	k := 0;
+	start := 0;
+	for(i := 0; i <= len txt; i++){
+		if(i < len txt && txt[i] != '\n')
+			continue;
+		if(i > start && k < len out)
+			out[k++] = txt[start:i];
+		start = i + 1;
+	}
+	l: list of string;
+	for(i = k-1; i >= 0; i--)
+		l = out[i] :: l;
+	return (l, nil);
+}
+
+strstr(s, sub: string): int
+{
+	for(i := 0; i + len sub <= len s; i++)
+		if(s[i:i+len sub] == sub)
+			return i;
+	return -1;
 }
 
 finish(t: ref Testing->T)

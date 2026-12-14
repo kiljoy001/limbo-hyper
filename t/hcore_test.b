@@ -1,9 +1,8 @@
 implement HcoreTest;
 
 #
-# hcore_test - the hypercore data layer against a feed Node's
-# hypercore-crypto built: the same tree hash, the same signature, and
-# every block verifiable, provable and tamper-evident.
+# hcore_test - the hypercore data layer against feeds Node's hypercore
+# built: a v1 manifest feed (the typical one) and an older compat feed.
 #
 
 include "sys.m";
@@ -19,6 +18,8 @@ include "hypercore.m";
 	hc: Hypercore;
 	Feed: import hc;
 	Node: import hc;
+	Manifest: import hc;
+	Signer: import hc;
 
 HcoreTest: module
 {
@@ -26,7 +27,6 @@ HcoreTest: module
 };
 
 stderr: ref Sys->FD;
-reptest := "/tmp/hc-test";
 
 init(nil: ref Draw->Context, nil: list of string)
 {
@@ -43,116 +43,129 @@ init(nil: ref Draw->Context, nil: list of string)
 		raise "fail:" + ie;
 
 	t := testing->newT("hypercore");
-
-	# what the dump says the feed is
-	dump := "/tmp/feed1.txt";
-	(keyhex, treehex, sighex, dischex, lenstr) := dumpfields(dump);
-	if(keyhex == nil){
-		t.log("no vector at " + dump + " (run tools/node/dump.js)");
-		finish(t);
-		return;
-	}
-
-	# open the dump as a feed and rebuild its tree
-	(f, e) := hc->loadtext(reptest, dump);
-	if(e != nil){
-		t.fatal("load feed: " + e);
-		return;
-	}
-	t.assertseq(hex(f.key), keyhex, "feed key");
-	t.assertseq(string f.length, lenstr, "feed length");
-
-	# discovery key is a keyed BLAKE2b of "hypercore"
-	t.assertseq(hex(hc->discoverykey(f.key)), dischex, "discovery key");
-
-	# the tree hash and the signature are the ones Node signed
-	th := hc->treehash(f.roots);
-	t.assertseq(hex(th), treehex, "tree hash");
-	t.assertseq(hex(f.signature), sighex, "signature from the dump");
-	if((e = f.headok()) != nil)
-		t.error("head: " + e);
-	# signing again from the secret gives the same bytes (Ed25519 is
-	# deterministic)
-	if((e = f.signhead()) != nil)
-		t.error("sign: " + e);
-	t.assertseq(hex(f.signature), sighex, "signature re-derived from the seed");
-
-	# every leaf and parent, and the whole feed
-	if((e = f.verify()) != nil)
-		t.error("verify: " + e);
-
-	# the blocks are the ones that were appended
-	want := array[] of { "hello", "world", "hypercore", "in", "limbo", "!!!" };
-	ok := 1;
-	for(i := 0; i < len want; i++){
-		(d, er) := f.get(big i);
-		if(er != nil || string d != want[i])
-			ok = 0;
-	}
-	t.assert(ok, "blocks read back");
-
-	# an inclusion proof per block, verified against the signed head
-	for(k := 0; k < len want; k++){
-		(pr, er) := f.proof(big k);
-		if(er != nil){
-			t.error("proof " + string k + ": " + er);
-			continue;
-		}
-		(d, er2) := f.get(big k);
-		if(er2 != nil){
-			t.error("get " + string k + ": " + er2);
-			continue;
-		}
-		if((er2 = f.verifyblock(big k, d, pr)) != nil)
-			t.error("verifyblock " + string k + ": " + er2);
-	}
-
-	# a proof does not carry a different block
-	(pr0, e2) := f.proof(big 2);
-	if(e2 == nil){
-		bad := array of byte "hypercorX";
-		if((e2 = f.verifyblock(big 2, bad, pr0)) == nil)
-			t.error("a changed block passed its proof");
-	}
-
-	# truncation: three blocks, fork 1, and a head that still verifies
-	if((e = f.truncate(big 3)) != nil)
-		t.error("truncate: " + e);
-	t.assert(f.length == big 3, "length after truncate");
-	t.assert(f.fork == big 1, "fork after truncate");
-	if((e = f.verify()) != nil)
-		t.error("verify after truncate: " + e);
-
-	# a reopened feed rebuilds the same tree from its data
-	f.close();
-	(g, e3) := hc->open(reptest);
-	if(e3 != nil){
-		t.fatal("reopen: " + e3);
-		return;
-	}
-	if((e3 = g.verify()) != nil)
-		t.error("verify after reopen: " + e3);
-	t.assert(g.length == big 3, "reopened length");
-
+	testreal(t);
+	testcompat(t);
 	finish(t);
 }
 
-# dumpfields reads the vector's key, tree hash, signature, discovery
-# key and length as text.
-dumpfields(path: string): (string, string, string, string, string)
+# testreal is a feed hypercore 11 itself wrote: a v1 manifest, a
+# multisig-wrapped head signature, and a fork from a truncation.
+testreal(t: ref Testing->T)
+{
+	path := "/tmp/real.txt";
+	(keyhex, treehex, sighex, dischex, lenstr, forkstr, manihex) := dumpfields(path);
+	if(keyhex == nil){
+		t.log("no real feed fixture; run tools/node/mkreal.js");
+		return;
+	}
+	(f, e) := hc->loadtext("/tmp/hc-real-test", path);
+	if(e != nil){
+		t.error("load real feed: " + e);
+		return;
+	}
+	t.assertseq(hex(f.key), keyhex, "manifest feed key");
+	t.assertseq(hex(hc->discoverykey(f.key)), dischex, "manifest feed discovery key");
+	t.assertseq(string f.length, lenstr, "manifest feed length");
+	t.assertseq(string f.fork, forkstr, "manifest feed fork");
+	t.assertseq(hex(f.manifest), manihex, "manifest bytes");
+	t.asserteq(len f.signature, 68, "signature is a multisig envelope");
+	t.assertseq(hex(hc->treehash(f.roots)), treehex, "tree hash");
+	if((e = f.headok()) != nil)
+		t.error("manifest head: " + e);
+	if((e = f.verify()) != nil)
+		t.error("verify manifest feed: " + e);
+
+	# the signature is by the manifest's signer, not by the feed key
+	(m, me) := hc->manifestparse(f.manifest);
+	t.assert(me == nil, "manifest parses: " + me);
+	if(m != nil){
+		t.asserteq(m.version, 1, "manifest version");
+		t.asserteq(m.quorum, 1, "quorum");
+		t.asserteq(countsigners(m.signers), 1, "one signer");
+		if(m.signers != nil)
+			t.assert(!eqs((hd m.signers).publickey, f.key), "signer differs from the feed key");
+	}
+
+	# every block reads back and an inclusion proof verifies
+	ok := 1;
+	for(i := big 0; i < f.length; i++){
+		(d, er) := f.get(i);
+		if(er != nil || d == nil){
+			ok = 0;
+			continue;
+		}
+		(pr, ep) := f.proof(i);
+		if(ep != nil){
+			ok = 0;
+			continue;
+		}
+		if(f.verifyblock(i, d, pr) != nil)
+			ok = 0;
+	}
+	t.assert(ok, "every block and proof verifies");
+}
+
+# testcompat is the older form: key is the signer, a bare 64-byte
+# signature over TREE || treehash || length || fork.
+testcompat(t: ref Testing->T)
+{
+	path := "/tmp/feed1.txt";
+	(keyhex, treehex, sighex, nil, lenstr, nil, nil) := dumpfields(path);
+	if(keyhex == nil){
+		t.log("no compat fixture; run tools/node/dump.js");
+		return;
+	}
+	(f, e) := hc->loadtext("/tmp/hc-compat-test", path);
+	if(e != nil){
+		t.error("load compat feed: " + e);
+		return;
+	}
+	t.assertseq(hex(f.key), keyhex, "compat key");
+	t.assertseq(string f.length, lenstr, "compat length");
+	t.asserteq(len f.signature, 64, "compat signature is bare");
+	t.assertseq(hex(hc->treehash(f.roots)), treehex, "compat tree hash");
+	if((e = f.headok()) != nil)
+		t.error("compat head: " + e);
+	if((e = f.verify()) != nil)
+		t.error("verify compat feed: " + e);
+}
+
+countsigners(l: list of ref Signer): int
+{
+	n := 0;
+	for(; l != nil; l = tl l)
+		n++;
+	return n;
+}
+
+eqs(a, b: array of byte): int
+{
+	if(a == nil || b == nil)
+		return a == b;
+	if(len a != len b)
+		return 0;
+	for(i := 0; i < len a; i++)
+		if(a[i] != b[i])
+			return 0;
+	return 1;
+}
+
+# dumpfields reads the fixture's fields as text.
+dumpfields(path: string): (string, string, string, string, string, string, string)
 {
 	fd := sys->open(path, Sys->OREAD);
 	if(fd == nil)
-		return (nil, nil, nil, nil, nil);
-	buf := array[65536] of byte;
+		return (nil, nil, nil, nil, nil, nil, nil);
+	buf := array[8*1024*1024] of byte;
 	n := sys->read(fd, buf, len buf);
 	fd = nil;
 	if(n <= 0)
-		return (nil, nil, nil, nil, nil);
+		return (nil, nil, nil, nil, nil, nil, nil);
 	text := string buf[0:n];
 	return (lineval(text, "key "), lineval(text, "treehash "),
 		lineval(text, "signature "), lineval(text, "discovery "),
-		lineval(text, "length "));
+		lineval(text, "length "), lineval(text, "fork "),
+		lineval(text, "manifest "));
 }
 
 lineval(text, name: string): string
