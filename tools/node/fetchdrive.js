@@ -70,20 +70,33 @@ async function main () {
       ? st.byteLength : '(?)')
   }
 
-  // reading each file pulls its blob blocks
+  // reading each file pulls its blob blocks; a file whose blocks were
+  // pruned never answers, so a read is given a deadline and skipped
   const filesdir = outdir + '/files'
   fs.mkdirSync(filesdir, { recursive: true })
   let total = 0
+  let skipped = 0
+  let done = 0
   for (const key of list) {
     let data
-    try { data = await drive.get(key) } catch (e) { console.log('get', key, e.message); continue }
-    if (data === null) { console.log('get', key, 'null'); continue }
+    try {
+      data = await Promise.race([
+        drive.get(key),
+        new Promise((resolve) => setTimeout(() => resolve(null), 20000))
+      ])
+    } catch (e) { data = null }
+    if (data === null) {
+      console.log('skip    ', key, '(no block within 20s)')
+      skipped++
+      continue
+    }
     const name = filesdir + key
     fs.mkdirSync(path.dirname(name), { recursive: true })
     fs.writeFileSync(name, data)
     total += data.length
+    if (++done % 10 === 0) console.log('read    ', done, 'files')
   }
-  console.log('files   ', list.length, 'bytes', total)
+  console.log('files   ', list.length, 'bytes', total, 'skipped', skipped)
 
   await dump('meta', drive.core)
   await dump('blobs', drive.blobs.core)

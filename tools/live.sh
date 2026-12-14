@@ -31,8 +31,15 @@ trap 'rm -rf "$work"' EXIT
 emu() { "$root/emu" -c1 -r "$root" /dis/sh.dis -c "$1" </dev/null; }
 
 echo "== fetch"
-"$node" "$repo/tools/node/fetchdrive.js" "$key" "$work" "$secs" >"$work/fetch.log" 2>&1
-sed 's/^/   /' "$work/fetch.log"
+if [ -n "${LIVE_DIR:-}" ] && [ -d "$LIVE_DIR/store" ]; then
+	# reuse a previous fetch: the swarm is the flaky part, the reading
+	# is what this script is about
+	echo "   reusing $LIVE_DIR"
+	cp -a "$LIVE_DIR/store" "$LIVE_DIR/files" "$LIVE_DIR/expect.txt" "$work/"
+else
+	"$node" "$repo/tools/node/fetchdrive.js" "$key" "$work" "$secs" >"$work/fetch.log" 2>&1
+	sed 's/^/   /' "$work/fetch.log"
+fi
 echo "== cores"
 "$node" "$repo/tools/node/dumpfeed.js" "$work/store" "$key" "$work/meta" >"$work/meta.log" 2>&1
 sed 's/^/   /' "$work/meta.log"
