@@ -1,0 +1,12 @@
+# mkfile - the module interfaces, installed in /module
+
+OUT = /module
+
+MODULES = blake2b.m hypercore.m hyperbee.m hyperdrive.m hyperfs.m
+
+install:V:
+	mkdir -p $OUT
+	cp $MODULES $OUT
+
+clean:V:
+	rm -f *.sbl

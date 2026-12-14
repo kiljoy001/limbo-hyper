@@ -1,0 +1,22 @@
+# mkfile - the tests, run with limbtest inside Inferno
+#
+#	mk
+#
+# builds and runs every test; a failure makes mk fail.
+
+LIMBO = limbo
+MODDIR = ../module
+OUT = /t
+
+TESTS = blake2b_test.dis hcore_test.dis bee_test.dis drive_test.dis fs_test.dis
+
+all:V: $TESTS
+	mkdir -p $OUT
+	cp $TESTS $OUT
+	/dis/limbtest.dis $OUT
+
+%.dis: %.b
+	$LIMBO -I$MODDIR -gw -o $stem.dis $stem.b
+
+clean:V:
+	rm -f $TESTS

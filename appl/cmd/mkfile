@@ -1,0 +1,19 @@
+# mkfile - the hyper command, built inside Inferno
+#
+#	mk install	# /dis/hyper.dis
+
+LIMBO = limbo
+MODDIR = ../../module
+OUT = /dis
+
+all:V: hyper.dis
+
+hyper.dis: hyper.b
+	$LIMBO -I$MODDIR -gw -o hyper.dis hyper.b
+
+install:V: all
+	mkdir -p $OUT
+	cp hyper.dis $OUT
+
+clean:V:
+	rm -f hyper.dis

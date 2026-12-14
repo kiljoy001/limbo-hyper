@@ -1,0 +1,22 @@
+# mkfile - limbo-hyper modules, built inside Inferno
+#
+# Inside an Inferno tree, from this directory:
+#	mk install	# /dis/lib/*.dis
+
+LIMBO = limbo
+MODDIR = ../../module
+OUT = /dis/lib
+
+LIBS = blake2b.dis hypercore.dis hyperbee.dis hyperdrive.dis hyperfs.dis
+
+all:V: $LIBS
+
+%.dis: %.b
+	$LIMBO -I$MODDIR -gw -o $stem.dis $stem.b
+
+install:V: all
+	mkdir -p $OUT
+	cp $LIBS $OUT
+
+clean:V:
+	rm -f $LIBS
